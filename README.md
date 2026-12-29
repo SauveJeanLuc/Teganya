@@ -199,6 +199,164 @@ sudo deploy-teganya
 
 ---
 
+## Deploying to Strettch Cloud with Dokploy (Beginner's Guide)
+
+This guide puts **both** parts of Teganya on one server you control: the front-end (the screens) and the back-end (Supabase: logins and database). Most of it is clicking. You paste one command.
+
+### Words used in this guide
+
+| Word | Meaning |
+|---|---|
+| **Server / Compute** | A computer you rent that stays on all day |
+| **IP address** | The server's address on the internet, e.g. `203.0.113.10` |
+| **Dokploy** | A control panel, installed on your server, that puts apps online |
+| **Supabase** | The back-end: user accounts plus a PostgreSQL database |
+| **Environment variable** | A setting an app reads when it is built or started |
+| **Deploy** | Put the app on the server and turn it on |
+
+### Before you start
+
+- A [Strettch Cloud](https://cloud.strettch.com) account with enough credits. The size below cost about RWF 62,000 per month, public IP included, in December 2026. Check the current price before you buy.
+- A place to save passwords, such as a password manager.
+
+Throughout this guide, replace:
+
+- `YOUR-IP` with your server's IP address, with **dashes** instead of dots: `203.0.113.10` becomes `203-0-113-10`
+- `YOUR-SUPABASE-DOMAIN` with the address Dokploy gives Supabase in Step 4
+
+### Step 1: Rent the server
+
+1. In Strettch Cloud, click **Create Compute**.
+2. Under **Choose Image**, select **Dokploy**.
+3. Choose **4 vCPU / 8 GB RAM**. Supabase runs about ten programs at once, so smaller sizes may run out of memory.
+4. Keep **Assign a Public IP Address** turned on. Without it, nobody can reach your app.
+5. Set a strong **root password** and save it. Strettch does not email it to you.
+6. Check the price, then click **Create Compute**.
+7. Wait until the state is **Running**, then copy the IP address.
+
+### Step 2: Finish the Dokploy setup
+
+Dokploy does not open until you complete this one-time setup.
+
+1. Click your server's name, then the **terminal icon** near the top right.
+2. If you see **SSH connection failed**, the server is still starting. Wait a minute and click **Retry Connection**.
+3. Answer the questions: admin email, your name, and an admin password of at least 12 characters. Nothing appears while you type the password. That is normal.
+4. Wait for **Setup complete!** This can take a few minutes.
+5. Open `http://203.0.113.10:3000` (your own IP, with dots) and sign in with that email and password.
+
+### Step 3: Create a project
+
+A project is a folder that keeps the parts of one app together.
+
+1. In Dokploy, open **Projects** and click **Create Project**.
+2. Name it `Teganya` and click **Create**.
+
+### Step 4: Add Supabase (the back-end)
+
+1. In the project, click **Create Service** → **Template**.
+2. Search for `supabase`. If there are two, choose the one marked **dokploy >= 0.22.5**.
+3. Click **Create**, then **Confirm**. Dokploy generates the passwords and keys for you.
+4. Open the new **supabase** card, then the **Domains** tab. Copy the address ending in `.sslip.io`. This is `YOUR-SUPABASE-DOMAIN`.
+5. Open the **Environment** tab and click the **eye icon** so you can edit.
+6. Find these five lines and change them. Leave everything else alone:
+
+   ```env
+   SITE_URL=http://teganya-YOUR-IP.sslip.io
+   ADDITIONAL_REDIRECT_URLS=http://teganya-YOUR-IP.sslip.io/*,http://YOUR-SUPABASE-DOMAIN/*,http://localhost:5173/*
+   API_EXTERNAL_URL=http://YOUR-SUPABASE-DOMAIN/auth/v1
+   SUPABASE_PUBLIC_URL=http://YOUR-SUPABASE-DOMAIN
+   ENABLE_EMAIL_AUTOCONFIRM=true
+   ```
+
+7. Click **Save**.
+8. Open the **General** tab, click **Deploy**, then **Confirm**.
+9. Wait a few minutes, then open the **Containers** tab. Continue when every row says **healthy**.
+
+> **Why `ENABLE_EMAIL_AUTOCONFIRM=true`?** Supabase normally emails each new user a confirmation link. No email service is connected yet, so nobody could finish signing up. This setting skips the email, which also means people can sign up with an address that isn't theirs. Use it for testing only.
+
+### Step 5: Create the database tables
+
+1. Go back to the Strettch **terminal** from Step 2. If it says **Disconnected**, click **Retry Connection**.
+2. Paste this and press **Enter**:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/SauveJeanLuc/Teganya/main/supabase/schema.sql -o teganya-schema.sql
+   DB=$(docker ps --format '{{.Names}}' | grep 'supabase.*-db-1$')
+   docker exec -i "$DB" psql -U postgres -d postgres -1 -v ON_ERROR_STOP=1 < teganya-schema.sql && echo "Tables created!"
+   ```
+
+3. You should see **Tables created!** Lines saying `does not exist, skipping` are normal.
+
+This creates the `profiles`, `transactions` and `reminders` tables, and the rules that let each user see only their own data.
+
+### Step 6: Add the front-end
+
+1. Go back to the **Teganya** project and click **Create Service** → **Application**.
+2. Name it `frontend`, click **Create**, then open its card.
+3. Under **Provider**, choose **Git**, fill in the following, and click **Save**:
+   - **Repository URL:** `https://github.com/SauveJeanLuc/Teganya.git`
+   - **Branch:** `main`
+   - **Build Path:** `/`
+4. Under **Build Type**, keep **Nixpacks**, set **Publish Directory** to `dist`, and click **Save**.
+5. Open the **Domains** tab, click **Add Domain**, fill in the following, and click **Create**:
+   - **Host:** `teganya-YOUR-IP.sslip.io`
+   - **Container Port:** `80`
+   - **HTTPS:** off for now
+
+### Step 7: Connect the front-end to Supabase
+
+1. Open **supabase** → **Environment**, click the **eye icon**, and find the line starting with `ANON_KEY=`. Copy only the text after the `=`. It starts with `eyJ`.
+2. Open **frontend** → **Environment**, click the **eye icon**, and paste this with your own values:
+
+   ```env
+   NIXPACKS_NODE_VERSION=22
+   NIXPACKS_INSTALL_CMD=npm ci
+   NIXPACKS_BUILD_CMD=npm run build
+   VITE_SUPABASE_URL=http://YOUR-SUPABASE-DOMAIN
+   VITE_SUPABASE_ANON_KEY=paste-your-anon-key-here
+   ```
+
+3. Click **Save**.
+
+> **Safety warning:** Never use `SERVICE_ROLE_KEY` here. It is on the line below `ANON_KEY` and looks similar, but it bypasses all the privacy rules. Anything starting with `VITE_` is visible to every visitor.
+
+### Step 8: Deploy and test
+
+1. In **frontend** → **General**, click **Deploy**, then **Confirm**.
+2. Open the **Deployments** tab and click **View** to follow along. The first build can take several minutes.
+3. When it is done, open `http://teganya-YOUR-IP.sslip.io`. Type the `http://` part too.
+4. You should see **Sign in to Teganya**. Click **Create one** and sign up with a throwaway password.
+5. Add a small expense and refresh the page. If it is still there, the database is working.
+
+### Common problems
+
+- **`404 page not found`**
+  You reached the server, but not at the app's exact address. Check that it starts with `http://`, not `https://`, has no `www.`, and is the full `sslip.io` name rather than only the IP. Phone browsers often add `https://` by themselves, so try a private tab.
+- **The Dokploy page never loads**
+  Finish the terminal setup in Step 2.
+- **You see sample data instead of the login screen**
+  A `VITE_` value is missing. Fix it in **frontend** → **Environment**, then click **Deploy** again. These values are only read during the build.
+- **The front-end build fails while installing packages**
+  Check that `NIXPACKS_INSTALL_CMD=npm ci` is set. This project has an npm lockfile, but its `package.json` names pnpm.
+- **Sign-up or loading data fails**
+  Check that `VITE_SUPABASE_URL` and `SUPABASE_PUBLIC_URL` are the same address, both starting with `http://`.
+
+### Before real people use it
+
+With `http`, passwords are not encrypted on their way to the server. Before you invite anyone:
+
+1. **Get a domain name and turn on HTTPS** for the front-end, Supabase and Dokploy. HTTPS is a setting on each domain in Dokploy. Afterwards, change every `http://` address from Steps 4 and 7 to the matching `https://` address and deploy both services again.
+2. **Connect an email service** with the `SMTP_*` settings in Supabase, then set `ENABLE_EMAIL_AUTOCONFIRM=false` and deploy again.
+3. **Set up database backups.** Dokploy's volume backups do not include this database. Use `pg_dump`, and keep copies somewhere other than this server.
+
+> **Warning:** Deleting the **supabase** service in Dokploy also deletes your database.
+
+### Updating the app later
+
+After pushing changes to GitHub, open **frontend** in Dokploy and click **Deploy**. Your data stays in place.
+
+---
+
 ## Scripts
 
 - `npm run dev` — Start Vite dev server on `http://localhost:5173`
